@@ -57,3 +57,85 @@ class RequestOut(_Out):
 
 class RequestDetail(RequestOut):
     audit: list[AuditOut] = []
+
+
+class MeOut(BaseModel):
+    name: str
+    role: str
+    permissions: list[str]
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=2, max_length=2000)
+
+
+class Citation(BaseModel):
+    n: int
+    document_id: int
+    chunk_id: int
+    title: str
+    section: str | None
+    page: int | None
+    snippet: str
+    score: float
+    cited: bool
+
+
+class AskOut(BaseModel):
+    answer: str
+    citations: list[Citation]
+    model: str
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    conversation_id: int | None = None
+
+
+class ToolAction(BaseModel):
+    tool: str
+    input: dict
+    ok: bool
+    request_id: int | None = None
+    error: str | None = None
+
+
+class ChatOut(BaseModel):
+    conversation_id: int
+    reply: str
+    sources: list[Citation]
+    actions: list[ToolAction]
+
+
+class ConversationSummary(_Out):
+    id: int
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationOut(ConversationSummary):
+    transcript: list[dict]
+
+
+class DocumentOut(_Out):
+    id: int
+    title: str
+    filename: str
+    access_level: str
+    embedding_model: str
+    uploaded_by: str
+    created_at: datetime
+    chunk_count: int = 0
+
+
+class ChunkOut(_Out):
+    id: int
+    ordinal: int
+    section: str | None
+    page: int | None
+    text: str
+
+
+class DocumentDetail(DocumentOut):
+    chunks: list[ChunkOut] = []

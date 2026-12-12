@@ -14,11 +14,11 @@ class WorkflowError(Exception):
         self.status_code, self.message = status_code, message
 
 
-def submit(db: Session, requester: str, title: str, description: str) -> Request:
+def submit(db: Session, requester: str, title: str, description: str, via: str = "api", **context) -> Request:
     req = Request(requester=requester, title=title, description=description)
     db.add(req)
     db.flush()
-    audit.record(db, requester, "request_submitted", req.id, title=title)
+    audit.record(db, requester, "request_submitted", req.id, title=title, via=via, **context)
     db.commit()
     metrics.REQUESTS.inc()
     log.info("request_submitted", request_id=req.id, requester=requester)

@@ -1,18 +1,22 @@
 services:
   db:
-    image: postgres:16
+    image: pgvector/pgvector:pg16
     environment: { POSTGRES_USER: ops, POSTGRES_PASSWORD: ops, POSTGRES_DB: ops }
-    ports: ["5432:5432"]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U ops"], interval: 3s, retries: 10 }
   redis:
     image: redis:7
-    ports: ["6379:6379"]
   api:
     build: .
     env_file: .env.example
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-hash}
     depends_on:
       db: { condition: service_healthy }
       redis: { condition: service_started }
-    ports: ["8000:8000"]
+    ports: ["${API_PORT:-8000}:8000"]
+  web:
+    build: ./web
+    depends_on: [api]
+    ports: ["${WEB_PORT:-8080}:80"]

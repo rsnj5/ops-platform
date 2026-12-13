@@ -1,6 +1,7 @@
 import time
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 from app import audit, metrics
 from app.agent.base import Agent
 from app.locks import Lock, held
@@ -12,6 +13,26 @@ from app.operations import OPERATIONS
 class WorkflowError(Exception):
     def __init__(self, status_code: int, message: str):
         self.status_code, self.message = status_code, message
+
+
+def _transition(db: Session, req: Request, allowed_from: tuple[str, ...], to: str) -> None:
+    """Move `req` to status `to`, only if its status *in the database* is still one of
+    `allowed_from`.
+
+    This is one conditional UPDATE, so the check and the change happen together. If someone
+    else changed the request after we loaded it (two approvers clicking at once), no row
+    matches and we refuse with 409 instead of acting on a stale copy."""
+    result = db.execute(
+        update(Request)
+        .where(Request.id == req.id, Request.status.in_(allowed_from))
+        .values(status=to)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        db.refresh(req)
+        raise WorkflowError(409, f"request {req.id} was already handled by someone else (now {req.status})")
+    set_committed_value(req, "status", to)   # keep the loaded object in step without a second UPDATE
 
 
 def submit(db: Session, requester: str, title: str, description: str, via: str = "api", **context) -> Request:
@@ -66,7 +87,7 @@ def decide(db: Session, req: Request, approver: str, approve: bool, comment: str
         raise WorkflowError(409, f"cannot decide a request in status {req.status}")
     if approver == req.requester:
         raise WorkflowError(403, "separation of duties: requesters cannot approve their own request")
-    req.status = Status.APPROVED if approve else Status.REJECTED
+    _transition(db, req, (Status.ANALYZED,), Status.APPROVED if approve else Status.REJECTED)
     audit.record(db, approver, "request_approved" if approve else "request_rejected", req.id, comment=comment)
     db.commit()
     metrics.DECISIONS.labels("approved" if approve else "rejected").inc()
@@ -84,6 +105,11 @@ def execute(db: Session, req: Request, actor: str, lock: Lock) -> Request:
     with held(lock, f"exec:{req.id}") as got:
         if not got:
             raise WorkflowError(409, "execution already in progress")
+        # Re-read the status now that we hold the lock: another caller may have executed it
+        # between our earlier check and taking the lock (the lock is released after commit).
+        db.refresh(req)
+        if req.status not in (Status.APPROVED, Status.EXECUTION_FAILED):
+            raise WorkflowError(409, f"request {req.id} was already handled by someone else (now {req.status})")
         ex = Execution(request_id=req.id, operation=op.name, status="RUNNING")
         db.add(ex)
         db.flush()

@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 from app import audit, db as database, services
 from app.agent import assistant
 from app.agent.base import Agent
-from app.agent.graph import ClaudePlanner, Planner, RulePlanner
-from app.agent.llm_agent import LLMAgent
+from app.agent.graph import ClaudePlanner, FallbackPlanner, Planner, RulePlanner
+from app.agent.llm_agent import FallbackAgent, LLMAgent
 from app.agent.rule_agent import RuleAgent
 from app.config import get_settings
 from app.locks import Lock, MemoryLock, RedisLock
@@ -19,6 +19,7 @@ from app.rag import retrieval
 from app.rag.answer import Answerer, ClaudeAnswerer, ExtractiveAnswerer, citations_for
 from app.rag.embeddings import Embedder, build_embedder
 from app.rag.ingest import IngestError, ingest, seed_directory
+from app.resilience import SERVICE_ERRORS, CircuitBreaker, call_with_fallback
 from app.rbac import PERMISSIONS, ROLE_LEVEL, Actor, get_actor, require
 from app.schemas import (AskIn, AskOut, AuditOut, ChatIn, ChatOut, ConversationOut, ConversationSummary,
                          DecisionIn, DocumentDetail, DocumentOut, MeOut, RequestCreate, RequestDetail,
@@ -36,14 +37,25 @@ def _cached(key, factory):
     return _state[key]
 
 
+def get_llm_breaker() -> CircuitBreaker:
+    """One breaker for the Anthropic API, shared by the planner, recommender and answerer."""
+    return _cached("llm_breaker", lambda: CircuitBreaker("anthropic", settings.llm_breaker_failures,
+                                                         settings.llm_breaker_cooldown_seconds))
+
+
+# With an API key, each AI component uses Claude and falls back to its rule-based version
+# at runtime if the API is down. Without a key, the rule-based version is used directly.
 def get_agent() -> Agent:
-    return _cached("agent", lambda: LLMAgent(settings.anthropic_api_key, settings.llm_model, settings.llm_effort)
-                   if settings.anthropic_api_key else RuleAgent())
+    return _cached("agent", lambda: FallbackAgent(
+        LLMAgent(settings.anthropic_api_key, settings.llm_model, settings.llm_effort), RuleAgent(), get_llm_breaker())
+        if settings.anthropic_api_key else RuleAgent())
 
 
 def get_planner() -> Planner:
-    return _cached("planner", lambda: ClaudePlanner(settings.anthropic_api_key, settings.llm_model, settings.llm_effort)
-                   if settings.anthropic_api_key else RulePlanner())
+    return _cached("planner", lambda: FallbackPlanner(
+        ClaudePlanner(settings.anthropic_api_key, settings.llm_model, settings.llm_effort), RulePlanner(),
+        get_llm_breaker())
+        if settings.anthropic_api_key else RulePlanner())
 
 
 def get_answerer() -> Answerer:
@@ -79,6 +91,14 @@ def _startup():
 @app.exception_handler(services.WorkflowError)
 def _workflow_error(_, exc: services.WorkflowError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+
+@app.exception_handler(SERVICE_ERRORS[0])
+@app.exception_handler(SERVICE_ERRORS[1])
+def _ai_service_error(_, exc: Exception):
+    # Reached only where no local fallback exists, e.g. the embedding service is down
+    # (stored vectors come from that model, so a different embedder can't search them).
+    return JSONResponse(status_code=503, content={"detail": "an AI service is temporarily unavailable; try again shortly"})
 
 
 @app.exception_handler(IngestError)
@@ -218,14 +238,18 @@ def delete_document(document_id: int, actor: Actor = Depends(require("docs:delet
 
 @app.post("/api/ask", response_model=AskOut)
 def ask(body: AskIn, actor: Actor = Depends(require("docs:read")), db: Session = Depends(database.get_db),
-        embedder: Embedder = Depends(get_embedder), answerer: Answerer = Depends(get_answerer)):
+        embedder: Embedder = Depends(get_embedder), answerer: Answerer = Depends(get_answerer),
+        breaker: CircuitBreaker = Depends(get_llm_breaker)):
     hits = retrieval.search(db, embedder, body.question, actor.role, settings.retrieval_k, settings.min_score)
-    answer = answerer.answer(body.question, hits)
+    extractive = ExtractiveAnswerer()
+    answer, degraded = call_with_fallback(breaker, lambda: answerer.answer(body.question, hits),
+                                          lambda: extractive.answer(body.question, hits), component="answerer")
+    model = extractive.name if degraded else answerer.name
     citations = citations_for(answer, hits)
-    audit.record(db, actor.name, "rag_query", None, question=body.question[:500], model=answerer.name,
+    audit.record(db, actor.name, "rag_query", None, question=body.question[:500], model=model, degraded=degraded,
                  retrieved=[h.chunk_id for h in hits], cited=[c["chunk_id"] for c in citations if c["cited"]])
     db.commit()
-    return AskOut(answer=answer, citations=citations, model=answerer.name)
+    return AskOut(answer=answer, citations=citations, model=model, degraded=degraded)
 
 
 # --- assistant (LangGraph agent with tool calling) ----------------------------------

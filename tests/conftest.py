@@ -5,9 +5,10 @@ from app import db as database
 from app.agent.graph import RulePlanner
 from app.agent.rule_agent import RuleAgent
 from app.locks import MemoryLock
-from app.main import app, get_agent, get_answerer, get_embedder, get_lock, get_planner
+from app.main import app, get_agent, get_answerer, get_embedder, get_llm_breaker, get_lock, get_planner
 from app.rag.answer import ExtractiveAnswerer
 from app.rag.embeddings import HashEmbedder
+from app.resilience import CircuitBreaker
 
 
 @pytest.fixture
@@ -21,6 +22,8 @@ def client():
     app.dependency_overrides[get_embedder] = lambda: emb
     lock = MemoryLock()
     app.dependency_overrides[get_lock] = lambda: lock
+    breaker = CircuitBreaker("anthropic")   # fresh per test: no state leaks between tests
+    app.dependency_overrides[get_llm_breaker] = lambda: breaker
     with TestClient(app) as c:   # startup keeps the test engine (already configured)
         yield c
     app.dependency_overrides.clear()

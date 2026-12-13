@@ -26,6 +26,8 @@ Sample policies in `docs/sample/` are indexed on first start. Use the identity s
 
 **Without any API key** everything still works offline: a deterministic rule planner drives the same LangGraph graph, answers are extractive (top sentences, cited), and embeddings are local hashing-trick vectors. Set `ANTHROPIC_API_KEY` to use Claude for planning, answer generation and request analysis; set `EMBEDDING_PROVIDER=voyage` + `VOYAGE_API_KEY` for neural embeddings (delete and re-upload documents after switching; vectors from different models are never compared).
 
+**If the Claude API goes down at runtime**, each AI component falls back to its rule-based version for that call (chat planner → rule planner, answers → extractive, request analysis → rule agent), and the reply says it was answered in limited mode (`degraded: true` in the JSON). A circuit breaker skips the API for `LLM_BREAKER_COOLDOWN_SECONDS` after `LLM_BREAKER_FAILURES` consecutive failures, so users don't wait on timeouts; calls time out after `LLM_TIMEOUT_SECONDS`. Fallbacks show up in the `ops_ai_fallbacks_total` metric. The embedding service has no local fallback (stored vectors come from that model): `/api/ask` returns 503 and chat reports the search as unavailable while other tools keep working.
+
 ### Local development
 
 ```bash

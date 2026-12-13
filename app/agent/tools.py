@@ -18,6 +18,7 @@ from app.rag import retrieval
 from app.rag.answer import format_sources
 from app.rag.embeddings import Embedder
 from app.rbac import Actor
+from app.resilience import SERVICE_ERRORS
 
 
 @dataclass
@@ -161,6 +162,8 @@ def run_tool(ctx: ToolContext, name: str, raw_args: dict) -> tuple[dict, bool]:
         result, is_error = {"error": str(exc)}, True
     except services.WorkflowError as exc:
         result, is_error = {"error": exc.message}, True
+    except SERVICE_ERRORS as exc:   # e.g. the embedding service is down: report it, keep the turn alive
+        result, is_error = {"error": f"{name} is temporarily unavailable ({type(exc).__name__}); try again shortly"}, True
     audit.record(ctx.db, ctx.actor.name, "assistant_tool_call", request_id,
                  conversation_id=ctx.conversation_id, tool=name,
                  args=raw_args,

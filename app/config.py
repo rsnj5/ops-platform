@@ -9,6 +9,11 @@ class Settings(BaseSettings):
     llm_model: str = "claude-sonnet-5-5"
     llm_effort: str = "low"          # low | medium | high
     log_level: str = "INFO"
+    llm_timeout_seconds: float = 60.0  # per API call; the SDK default is 10 minutes
+    llm_max_retries: int = 2           # SDK retries with backoff before we fall back
+    # After this many consecutive API failures, skip the API for the cooldown and use rules.
+    llm_breaker_failures: int = 3
+    llm_breaker_cooldown_seconds: float = 30.0
 
     # --- RAG -------------------------------------------------------------------
     embedding_provider: str = "hash"   # hash (local, deterministic) | voyage

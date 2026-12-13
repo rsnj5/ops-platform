@@ -16,6 +16,10 @@ class NotFound(Exception):
     pass
 
 
+LIMITED_MODE_NOTE = ("(The AI service is unavailable right now, so I answered in limited mode. "
+                     "Simple questions and requests still work; try again later for a fuller answer.)")
+
+
 def load_conversation(db: Session, actor: Actor, conversation_id: int) -> Conversation:
     conv = db.get(Conversation, conversation_id)
     if conv is None or conv.owner != actor.name:   # conversations are private to their owner
@@ -37,12 +41,14 @@ def chat(db: Session, actor: Actor, message: str, conversation_id: int | None, *
                       conversation_id=conv.id, k=k, min_score=min_score)
     history = list(conv.messages) + [{"role": "user", "content": message}]
     out = GRAPH.invoke(
-        {"messages": history, "pending": [], "steps": 0, "final": None, "actions": []},
+        {"messages": history, "pending": [], "steps": 0, "final": None, "actions": [], "degraded": False},
         config={"configurable": {"planner": planner, "ctx": ctx, "max_steps": max_steps},
                 "recursion_limit": 4 * max_steps + 4},
     )
     reply = out["final"] or ""
     sources = citations_for(reply, ctx.sources)
+    if out["degraded"]:   # shown to the user only; the model-facing history keeps the plain reply
+        reply = f"{reply}\n\n{LIMITED_MODE_NOTE}"
 
     conv.messages = out["messages"]
     conv.transcript = list(conv.transcript) + [
@@ -52,7 +58,9 @@ def chat(db: Session, actor: Actor, message: str, conversation_id: int | None, *
     conv.updated_at = utcnow()
     audit.record(db, actor.name, "assistant_turn", None, conversation_id=conv.id, planner=planner.name,
                  tools=[a["tool"] for a in out["actions"]],
-                 cited_documents=sorted({s["document_id"] for s in sources if s["cited"]}))
+                 cited_documents=sorted({s["document_id"] for s in sources if s["cited"]}),
+                 degraded=out["degraded"])
     db.commit()
-    log.info("assistant_turn", conversation_id=conv.id, tools=len(out["actions"]))
-    return {"conversation_id": conv.id, "reply": reply, "sources": sources, "actions": out["actions"]}
+    log.info("assistant_turn", conversation_id=conv.id, tools=len(out["actions"]), degraded=out["degraded"])
+    return {"conversation_id": conv.id, "reply": reply, "sources": sources, "actions": out["actions"],
+            "degraded": out["degraded"]}

@@ -21,6 +21,7 @@ from langgraph.graph import END, START, StateGraph
 from langchain_core.runnables import RunnableConfig
 
 from app import llm
+from app.resilience import CircuitBreaker, call_with_fallback
 from app.agent.tools import TOOLS, ToolContext, run_tool
 from app.rag.answer import NOT_FOUND, ExtractiveAnswerer
 
@@ -45,6 +46,7 @@ class TurnState(TypedDict):
     steps: int
     final: str | None
     actions: list           # tool call log for the UI
+    degraded: bool          # True if any step this turn fell back to the rule planner
 
 
 @dataclass
@@ -52,6 +54,7 @@ class Plan:
     content: list                       # assistant content blocks to append
     tool_calls: list = field(default_factory=list)
     text: str = ""
+    degraded: bool = False              # produced by the fallback because the LLM API failed
 
 
 class Planner(Protocol):
@@ -150,6 +153,25 @@ class RulePlanner:
         return "\n\n".join(parts) or "How can I help?"
 
 
+class FallbackPlanner:
+    """Plans with `primary` (Claude); if the API is unreachable, plans that step with
+    `fallback` (rules) instead. Both read and write the same message format, so a turn
+    can switch planners midway (e.g. Claude called a tool, then the API went down)."""
+
+    def __init__(self, primary: Planner, fallback: Planner, breaker: CircuitBreaker):
+        self.primary, self.fallback, self.breaker = primary, fallback, breaker
+        self.name = primary.name
+
+    def plan(self, messages: list, ctx: ToolContext, allow_tools: bool) -> Plan:
+        p, degraded = call_with_fallback(
+            self.breaker,
+            lambda: self.primary.plan(messages, ctx, allow_tools),
+            lambda: self.fallback.plan(messages, ctx, allow_tools),
+            component="planner")
+        p.degraded = degraded
+        return p
+
+
 # --- graph ---------------------------------------------------------------------------
 def _plan(state: TurnState, config: RunnableConfig) -> dict:
     c = config["configurable"]
@@ -157,7 +179,8 @@ def _plan(state: TurnState, config: RunnableConfig) -> dict:
     p: Plan = c["planner"].plan(state["messages"], c["ctx"], allow)
     return {"messages": state["messages"] + [{"role": "assistant", "content": p.content}],
             "pending": p.tool_calls, "steps": state["steps"] + 1,
-            "final": None if p.tool_calls else p.text}
+            "final": None if p.tool_calls else p.text,
+            "degraded": state["degraded"] or p.degraded}
 
 
 def _tools(state: TurnState, config: RunnableConfig) -> dict:

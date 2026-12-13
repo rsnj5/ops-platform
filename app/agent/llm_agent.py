@@ -1,7 +1,8 @@
 import json
 from app import llm
-from app.agent.base import Proposal
+from app.agent.base import Agent, Proposal
 from app.operations import OPERATIONS
+from app.resilience import CircuitBreaker, call_with_fallback
 
 SYSTEM = (
     "You are an internal operations analyst. Read the employee request and call the "
@@ -57,3 +58,23 @@ class LLMAgent:
             raise ValueError("model returned no tool call")
         a = block.input
         return Proposal(a["action"], a["params"], a["rationale"], a["risk"], self.model)
+
+
+class FallbackAgent:
+    """Recommends with `primary` (Claude); if the API is unreachable, uses `fallback` (rules).
+
+    The proposal still goes through the same validation and human approval. Its `model`
+    field names the rule agent and the rationale says so, so the approver can tell."""
+
+    def __init__(self, primary: Agent, fallback: Agent, breaker: CircuitBreaker):
+        self.primary, self.fallback, self.breaker = primary, fallback, breaker
+
+    def recommend(self, title: str, description: str) -> Proposal:
+        p, degraded = call_with_fallback(
+            self.breaker,
+            lambda: self.primary.recommend(title, description),
+            lambda: self.fallback.recommend(title, description),
+            component="recommender")
+        if degraded:
+            p.rationale = f"AI service unavailable; rule-based suggestion. {p.rationale}"
+        return p

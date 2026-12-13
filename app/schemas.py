@@ -85,6 +85,7 @@ class AskOut(BaseModel):
     answer: str
     citations: list[Citation]
     model: str
+    degraded: bool = False   # True: the AI service was down, a rule-based answer was used
 
 
 class ChatIn(BaseModel):
@@ -105,6 +106,7 @@ class ChatOut(BaseModel):
     reply: str
     sources: list[Citation]
     actions: list[ToolAction]
+    degraded: bool = False   # True: the AI service was down for part of this turn
 
 
 class ConversationSummary(_Out):

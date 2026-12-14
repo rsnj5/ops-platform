@@ -7,7 +7,7 @@ from app.agent.graph import GRAPH, Planner
 from app.agent.tools import ToolContext
 from app.logging import log
 from app.models import Conversation, utcnow
-from app.rag.answer import citations_for
+from app.rag.answer import finalize_citations
 from app.rag.embeddings import Embedder
 from app.rbac import Actor
 
@@ -46,7 +46,7 @@ def chat(db: Session, actor: Actor, message: str, conversation_id: int | None, *
                 "recursion_limit": 4 * max_steps + 4},
     )
     reply = out["final"] or ""
-    sources = citations_for(reply, ctx.sources)
+    reply, sources, invalid = finalize_citations(reply, ctx.sources)
     if out["degraded"]:   # shown to the user only; the model-facing history keeps the plain reply
         reply = f"{reply}\n\n{LIMITED_MODE_NOTE}"
 
@@ -59,8 +59,8 @@ def chat(db: Session, actor: Actor, message: str, conversation_id: int | None, *
     audit.record(db, actor.name, "assistant_turn", None, conversation_id=conv.id, planner=planner.name,
                  tools=[a["tool"] for a in out["actions"]],
                  cited_documents=sorted({s["document_id"] for s in sources if s["cited"]}),
-                 degraded=out["degraded"])
+                 degraded=out["degraded"], invalid_citations=invalid)
     db.commit()
     log.info("assistant_turn", conversation_id=conv.id, tools=len(out["actions"]), degraded=out["degraded"])
     return {"conversation_id": conv.id, "reply": reply, "sources": sources, "actions": out["actions"],
-            "degraded": out["degraded"]}
+            "degraded": out["degraded"], "invalid_citations": invalid}

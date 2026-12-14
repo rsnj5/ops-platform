@@ -16,7 +16,7 @@ from app.locks import Lock, MemoryLock, RedisLock
 from app.logging import configure_logging
 from app.models import AuditLog, Chunk, Conversation, Document, Request
 from app.rag import retrieval
-from app.rag.answer import Answerer, ClaudeAnswerer, ExtractiveAnswerer, citations_for
+from app.rag.answer import Answerer, ClaudeAnswerer, ExtractiveAnswerer, finalize_citations
 from app.rag.embeddings import Embedder, build_embedder
 from app.rag.ingest import IngestError, ingest, seed_directory
 from app.resilience import SERVICE_ERRORS, CircuitBreaker, call_with_fallback
@@ -245,11 +245,12 @@ def ask(body: AskIn, actor: Actor = Depends(require("docs:read")), db: Session =
     answer, degraded = call_with_fallback(breaker, lambda: answerer.answer(body.question, hits),
                                           lambda: extractive.answer(body.question, hits), component="answerer")
     model = extractive.name if degraded else answerer.name
-    citations = citations_for(answer, hits)
+    answer, citations, invalid = finalize_citations(answer, hits)
     audit.record(db, actor.name, "rag_query", None, question=body.question[:500], model=model, degraded=degraded,
-                 retrieved=[h.chunk_id for h in hits], cited=[c["chunk_id"] for c in citations if c["cited"]])
+                 retrieved=[h.chunk_id for h in hits], cited=[c["chunk_id"] for c in citations if c["cited"]],
+                 invalid_citations=invalid)
     db.commit()
-    return AskOut(answer=answer, citations=citations, model=model, degraded=degraded)
+    return AskOut(answer=answer, citations=citations, model=model, degraded=degraded, invalid_citations=invalid)
 
 
 # --- assistant (LangGraph agent with tool calling) ----------------------------------

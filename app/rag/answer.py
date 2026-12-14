@@ -3,10 +3,12 @@ import re
 from typing import Protocol
 
 from app import llm
+from app.logging import log
 from app.rag.embeddings import tokens
 from app.rag.retrieval import Hit
 
-CITE = re.compile(r"\[(\d+)\]")
+CITE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")             # [1], [12], [1, 3]
+_CITE_WITH_SPACE = re.compile(r"(\s*)\[(\d+(?:\s*,\s*\d+)*)\]")
 NOT_FOUND = "I couldn't find this in the indexed documents. Try rephrasing, or open a service request."
 
 SYSTEM = (
@@ -27,7 +29,24 @@ def format_sources(hits: list[Hit], start: int = 1) -> str:
 
 
 def cited_numbers(text: str) -> set[int]:
-    return {int(n) for n in CITE.findall(text)}
+    return {int(n) for group in CITE.findall(text) for n in group.split(",")}
+
+
+def strip_invalid_citations(text: str, n_sources: int) -> tuple[str, list[int]]:
+    """Remove citation numbers that match no retrieved source (e.g. [7] when there were
+    3 sources), so an answer never shows a citation that points at nothing.
+
+    Returns the cleaned text and the sorted list of numbers that were removed."""
+    invalid: set[int] = set()
+
+    def fix(m: re.Match) -> str:
+        nums = [int(n) for n in m.group(2).split(",")]
+        good = [n for n in nums if 1 <= n <= n_sources]
+        invalid.update(n for n in nums if not 1 <= n <= n_sources)
+        # keep the space before a citation only if something is left of it
+        return f"{m.group(1)}[{', '.join(map(str, good))}]" if good else ""
+
+    return _CITE_WITH_SPACE.sub(fix, text), sorted(invalid)
 
 
 class Answerer(Protocol):
@@ -88,3 +107,14 @@ def citations_for(answer: str, hits: list[Hit]) -> list[dict]:
     """Every retrieved source, flagged with whether the answer actually cites it."""
     used = cited_numbers(answer)
     return [{**h.citation(n), "cited": n in used} for n, h in enumerate(hits, 1)]
+
+
+def finalize_citations(answer: str, hits: list[Hit]) -> tuple[str, list[dict], list[int]]:
+    """Validate an answer's citations against the sources it was given.
+
+    Returns (answer without invalid citations, every source with its `cited` flag,
+    the invalid numbers that were removed)."""
+    cleaned, invalid = strip_invalid_citations(answer, len(hits))
+    if invalid:
+        log.warning("invalid_citations_removed", numbers=invalid, sources=len(hits))
+    return cleaned, citations_for(cleaned, hits), invalid

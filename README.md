@@ -43,7 +43,7 @@ cd web && npm install && npm run dev                  # UI on :5173, proxies /ap
 - **Ingestion:** Markdown/text/PDF (per page) → section-aware chunking that tracks markdown headings, packs paragraphs to `CHUNK_SIZE`, and carries `CHUNK_OVERLAP` characters across chunk boundaries (never across sections). Duplicate uploads are rejected by content hash.
 - **Embeddings:** pluggable (`hash` local / `voyage`). Each chunk is embedded with its document title and section for context.
 - **Retrieval:** pgvector `<=>` cosine distance with an HNSW index; a pure-Python fallback keeps tests on SQLite.
-- **Answers:** Claude answers only from the numbered sources and cites them as `[n]`; the API returns every retrieved chunk flagged `cited: true/false`, with title, section, page and score. Source text is treated as untrusted input.
+- **Answers:** Claude answers only from the numbered sources and cites them as `[n]`; the API returns every retrieved chunk flagged `cited: true/false`, with title, section, page and score. Source text is treated as untrusted input. Citation numbers that match no retrieved source (e.g. `[7]` with 3 sources) are removed from the answer and reported in `invalid_citations` and the audit log.
 - **Document-level access control:** each document has an `access_level`; retrieval only searches documents the caller's role may see.
 
 ### Agent with tool calling (`app/agent/graph.py`, `app/agent/tools.py`)

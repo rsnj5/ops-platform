@@ -86,6 +86,7 @@ class AskOut(BaseModel):
     citations: list[Citation]
     model: str
     degraded: bool = False   # True: the AI service was down, a rule-based answer was used
+    invalid_citations: list[int] = []   # citation numbers the model made up; removed from `answer`
 
 
 class ChatIn(BaseModel):
@@ -107,6 +108,7 @@ class ChatOut(BaseModel):
     sources: list[Citation]
     actions: list[ToolAction]
     degraded: bool = False   # True: the AI service was down for part of this turn
+    invalid_citations: list[int] = []   # citation numbers the model made up; removed from `reply`
 
 
 class ConversationSummary(_Out):

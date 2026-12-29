@@ -2,9 +2,10 @@
 import math
 from dataclasses import dataclass
 
-from sqlalchemy import Float, cast, literal, select
+from sqlalchemy import Float, cast, func, literal, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import Chunk, Document
 from app.rag.embeddings import Embedder
 from app.rbac import ROLE_LEVEL
@@ -42,6 +43,9 @@ def search(db: Session, embedder: Embedder, query: str, role: str, k: int = 5,
 
     if db.get_bind().dialect.name == "postgresql":
         from pgvector.sqlalchemy import Vector
+        # Transaction-local. pgvector's default (40) loses too many true neighbours, and the
+        # access-level filter runs after the index scan, so it needs spare candidates.
+        db.execute(select(func.set_config("hnsw.ef_search", str(get_settings().hnsw_ef_search), True)))
         dist = Chunk.embedding.op("<=>", return_type=Float)(cast(literal(q, Vector(embedder.dim)), Vector(embedder.dim)))
         rows = db.execute(base.add_columns(dist.label("dist")).order_by(dist).limit(k)).all()
         hits = [Hit(c.id, c.document_id, t, c.section, c.page, c.text, 1.0 - float(d)) for c, t, d in rows]

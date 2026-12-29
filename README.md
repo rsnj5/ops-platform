@@ -32,7 +32,7 @@ Sample policies in `docs/sample/` are indexed on first start. Use the identity s
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/pytest -q                                   # 43 tests, SQLite, no network
+.venv/bin/pytest -q                                   # 62 tests, SQLite, no network
 .venv/bin/uvicorn app.main:app --reload               # API on :8000 (SQLite by default)
 cd web && npm install && npm run dev                  # UI on :5173, proxies /api to :8000
 ```
@@ -42,7 +42,7 @@ cd web && npm install && npm run dev                  # UI on :5173, proxies /ap
 ### RAG with citations (`app/rag/`)
 - **Ingestion:** Markdown/text/PDF (per page) → section-aware chunking that tracks markdown headings, packs paragraphs to `CHUNK_SIZE`, and carries `CHUNK_OVERLAP` characters across chunk boundaries (never across sections). Duplicate uploads are rejected by content hash.
 - **Embeddings:** pluggable (`hash` local / `voyage`). Each chunk is embedded with its document title and section for context.
-- **Retrieval:** pgvector `<=>` cosine distance with an HNSW index; a pure-Python fallback keeps tests on SQLite.
+- **Retrieval:** pgvector `<=>` cosine distance with an HNSW index (`HNSW_EF_SEARCH`, default 400, trades speed for recall); a pure-Python fallback keeps tests on SQLite.
 - **Answers:** Claude answers only from the numbered sources and cites them as `[n]`; the API returns every retrieved chunk flagged `cited: true/false`, with title, section, page and score. Source text is treated as untrusted input. Citation numbers that match no retrieved source (e.g. `[7]` with 3 sources) are removed from the answer and reported in `invalid_citations` and the audit log.
 - **Document-level access control:** each document has an `access_level`; retrieval only searches documents the caller's role may see.
 
@@ -86,6 +86,33 @@ Guardrails: tools run with the *caller's* identity and re-check RBAC; strict JSO
 | POST | `/api/requests/{id}/retry-execution` | requests:execute |
 | GET | `/api/audit`, `/api/audit/verify` | audit:read |
 | GET | `/api/stats` | stats:read |
+
+## Benchmarks
+
+Scripts are in `benchmarks/`. The last two start throwaway Docker containers and never touch the project's database. Results below are from one laptop; timings and the "before" counts vary between runs.
+
+**Retrieval accuracy** (`retrieval_accuracy.py`): 41 labelled questions over the 5 sample documents (20 chunks), default hash embedder. It matches words, so paraphrased questions often miss; run it with `EMBEDDING_PROVIDER=voyage` to compare a neural embedder.
+
+| Questions | Recall@1 | Recall@5 |
+|---|---|---|
+| Direct wording (21) | 90% | 100% |
+| Paraphrased (20) | 25% | 35% |
+| All (41) | 59% | 68% |
+
+**Vector search at scale** (`hnsw_search.py`): 20,000 synthetic chunks, access-filtered, compared with exact search.
+
+| Search | p50 | p95 | Recall@5 vs exact |
+|---|---|---|---|
+| Exact, no index | 45 ms | 48 ms | 100% |
+| HNSW, `ef_search` 40 (pgvector default) | 6 ms | 9 ms | 68% |
+| HNSW, `ef_search` 400 (this app) | 12 ms | 13 ms | 98% |
+
+**Simultaneous approvals** (`approval_race.py --compare-ref 927b825`): 100 requests, 20 approvers each, before and after the race fix.
+
+| | Before | After |
+|---|---|---|
+| Executions (should be 100) | 272 | 100 |
+| Requests executed more than once | 98 | 0 |
 
 ## Production notes
 - **Auth is a demo:** identity comes from `X-User`/`X-Role` headers. Replace `get_actor` with OIDC/JWT verification and take the role from a verified claim.

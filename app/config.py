@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     chunk_size: int = 800              # characters
     chunk_overlap: int = 150
     retrieval_k: int = 5
+    hnsw_ef_search: int = 400          # candidates pgvector's HNSW scan keeps (1-1000); higher = better recall, slower
     min_score: float = 0.05            # cosine similarity floor for a chunk to count as a source
     max_upload_mb: int = 10
     seed_sample_docs: bool = False     # ingest docs/sample/* on startup when the index is empty

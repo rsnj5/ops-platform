@@ -59,7 +59,7 @@ td.details { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-
 .r-low { background: var(--ok-soft); color: var(--ok); } .r-medium { background: var(--warn-soft); color: var(--warn); }
 .r-high { background: var(--bad-soft); color: var(--bad); }
 
-.assistant { display: grid; grid-template-columns: 220px 1fr; gap: 16px; height: calc(100vh - 40px); }
+.content > .assistant { display: grid; grid-template-columns: 220px 1fr; gap: 16px; height: calc(100vh - 40px); }
 .conv-list { display: flex; flex-direction: column; gap: 4px; overflow: auto; }
 .conv { text-align: left; border-color: transparent; background: transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conv.active, .conv:hover { background: var(--panel); border-color: var(--line); }
